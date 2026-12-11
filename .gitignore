@@ -33,3 +33,4 @@ patches/335/*.obj
 build/
 .workbuddy/
 .zcode/
+.zcodeignore
