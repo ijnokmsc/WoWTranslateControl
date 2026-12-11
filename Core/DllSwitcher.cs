@@ -159,6 +159,47 @@ public sealed class DllSwitcher
         return sb.ToString();
     }
 
+    // ==================== 客户端黑名单 ====================
+
+    /// <summary>黑名单命中信息。BanRisk=true 表示使用该客户端会导致账号被封。</summary>
+    public sealed record BlacklistHit(string Server, string Reason, bool BanRisk);
+
+    // 关键字 → (服务器名, 说明, 是否封号风险)。大小写不敏感。
+    private static readonly (string Keyword, string Server, string Reason, bool BanRisk)[] Blacklist =
+    {
+        ("grimfall", "Grimfall", "使用该工具会导致账号被封", true),
+        ("arden", "Arden", "该服务器不受支持", false),
+    };
+
+    /// <summary>
+    /// 检测黑名单客户端：同时看所选目录路径本身，以及目录内的 exe 文件名（如 Arden.exe）。
+    /// 只扫顶层 exe、不递归，避免误伤子目录里的无关程序。
+    /// </summary>
+    public static BlacklistHit? DetectBlacklist(string gameDir)
+    {
+        if (string.IsNullOrWhiteSpace(gameDir)) return null;
+        try
+        {
+            var names = new List<string> { gameDir };
+            try { names.AddRange(Directory.GetFiles(gameDir, "*.exe").Select(p => Path.GetFileName(p) ?? "")); }
+            catch { /* 目录不可读时仅按路径判断 */ }
+
+            foreach (var (keyword, server, reason, banRisk) in Blacklist)
+            foreach (var name in names)
+                if (!string.IsNullOrEmpty(name) &&
+                    name.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                    return new BlacklistHit(server, reason, banRisk);
+        }
+        catch { /* 检测失败不拦截，避免误伤 */ }
+        return null;
+    }
+
+    /// <summary>把黑名单命中格式化为部署日志行。</summary>
+    private static string BlacklistMessage(BlacklistHit hit) =>
+        hit.BanRisk
+            ? $"❌ 检测到不支持的客户端：{hit.Server}。{hit.Reason}——请立即停止，本工具在该服务器会导致账号被封！"
+            : $"❌ 检测到不支持的客户端：{hit.Server}。{hit.Reason}，拒绝部署。";
+
     // ==================== 部署 ====================
 
     /// <summary>部署 Direct DLL 到游戏目录（重复调用为幂等重部署）。目标目录存在即可，不校验客户端文件。</summary>
@@ -180,6 +221,9 @@ public sealed class DllSwitcher
                 lines.Add($"❌ 游戏目录不存在：{gameDir}");
                 return lines;
             }
+
+            var hit = DetectBlacklist(gameDir);
+            if (hit != null) { lines.Add(BlacklistMessage(hit)); return lines; }
 
             var status = Probe(gameDir, directAssetsDir);
             lines.Add($"当前状态：{status.CurrentText}");
@@ -279,6 +323,9 @@ public sealed class DllSwitcher
             if (status.Current != TrackDirect || !status.DirectAssetsReady)
                 return lines;   // 未部署：不做校验
 
+            var hit = DetectBlacklist(gameDir);
+            if (hit != null) { lines.Add(BlacklistMessage(hit)); return lines; }
+
             var drifted = new List<string>();
             foreach (var f in new[] { "dinput8.dll", "WoWTranslateDirect.dll" })
             {
@@ -365,6 +412,9 @@ public sealed class DllSwitcher
                 lines.Add($"❌ 游戏目录不存在：{gameDir}");
                 return lines;
             }
+
+            var hit = DetectBlacklist(gameDir);
+            if (hit != null) { lines.Add(BlacklistMessage(hit)); return lines; }
 
             var status = Probe(gameDir, directAssetsDir);
             lines.Add($"当前状态：{status.CurrentText}");

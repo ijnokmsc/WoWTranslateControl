@@ -94,6 +94,33 @@ public class DllSwitcherTests
     }
 
     [Fact]
+    public void 黑名单_按目录内exe拦截并提示封号()
+    {
+        var game = TempDir();
+        File.WriteAllText(Path.Combine(game, "Arden.exe"), "fake-arden-client");
+        var assets = MakeDirectAssets();
+
+        var lines = DllSwitcher.DeployDirect(game, assets);
+
+        Assert.Contains(lines, l => l.Contains("Arden") && l.StartsWith("❌"));
+        Assert.NotEqual(DllSwitcher.TrackDirect, DllSwitcher.Probe(game, assets).Current);
+    }
+
+    [Fact]
+    public void 黑名单_按目录路径拦截Grimfall并提示封号()
+    {
+        var game = TempDir() + "Grimfall";
+        Directory.CreateDirectory(game);
+        var assets = MakeDirectAssets();
+
+        var hit = DllSwitcher.DetectBlacklist(game);
+
+        Assert.NotNull(hit);
+        Assert.Equal("Grimfall", hit.Server);
+        Assert.True(hit.BanRisk);
+    }
+
+    [Fact]
     public void DeployDirectWritesDirectConfig()
     {
         var game = MakeFakeGame();

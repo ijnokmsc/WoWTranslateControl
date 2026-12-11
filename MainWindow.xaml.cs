@@ -106,6 +106,10 @@ public partial class MainWindow : Window
         _clockTimer.Tick += (_, _) => UpdateClock();
         _clockTimer.Start();
 
+        // 底部「更新与项目」卡片：版本号 + 启动静默检测 GitHub Releases
+        RunLocalVersion.Text = Core.UpdateChecker.LocalVersion();
+        _ = RefreshUpdateStatusAsync(silent: true);
+
         Loaded += MainWindow_Loaded;
         Closing += MainWindow_Closing;
         StateChanged += MainWindow_StateChanged;
@@ -1379,5 +1383,49 @@ public partial class MainWindow : Window
         _cfg.OutgoingFilterRules = rules;
         _cfg.Save();
         SyncDirectConfigToGameDir();
+    }
+
+    // ==================== 更新与项目 ====================
+
+    private string? _latestReleaseUrl;   // 检测到新版时的 Release 地址
+
+    private async Task RefreshUpdateStatusAsync(bool silent)
+    {
+        if (!silent) TxtUpdateStatus.Text = "正在检查 GitHub Releases…";
+        var result = await Core.UpdateChecker.CheckAsync().ConfigureAwait(true);
+        _latestReleaseUrl = result.HasUpdate ? result.ReleaseUrl : null;
+        BtnCheckUpdate.Content = result.HasUpdate ? "前往下载新版" : "检查更新";
+        if (result.HasUpdate)
+            TxtUpdateStatus.Text = $"🎉 发现新版本 {result.LatestVersion}（当前 {result.LocalVersion}）——点「前往下载新版」获取";
+        else if (silent)
+            TxtUpdateStatus.Text = result.LocalVersion.Length > 0
+                ? $"✔ 已是最新版本（{result.LocalVersion}）" : "尚未检查更新。";
+        else
+            TxtUpdateStatus.Text = $"✔ 已是最新版本（{result.LocalVersion}）";
+    }
+
+    private async void BtnCheckUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        // 若上次检测发现新版，按钮直接变「前往下载新版」
+        if (_latestReleaseUrl != null)
+        {
+            OpenUrl(_latestReleaseUrl);
+            return;
+        }
+        BtnCheckUpdate.IsEnabled = false;
+        try { await RefreshUpdateStatusAsync(silent: false); }
+        finally { BtnCheckUpdate.IsEnabled = true; }
+    }
+
+    private void BtnStar_Click(object sender, RoutedEventArgs e) => OpenUrl(Core.UpdateChecker.RepoUrl);
+
+    private static void OpenUrl(string url)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url)
+            { UseShellExecute = true });
+        }
+        catch (Exception ex) { MessageBox.Show("无法打开浏览器：" + ex.Message, "打开失败", MessageBoxButton.OK, MessageBoxImage.Warning); }
     }
 }

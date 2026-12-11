@@ -28,3 +28,8 @@ vendor/
 patches/335/build/
 
 patches/335/*.obj
+
+# 本地发布产物 / 工作日志 / 编辑器会话数据
+build/
+.workbuddy/
+.zcode/
