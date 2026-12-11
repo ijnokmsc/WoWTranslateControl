@@ -18,8 +18,6 @@ public class DllSwitcherTests
     private static string MakeFakeGame()
     {
         var game = TempDir();
-        // Wow.exe 目录门禁：假客户端根目录必须带 Wow.exe
-        File.WriteAllText(Path.Combine(game, "Wow.exe"), "fake-wow");
         File.WriteAllText(Path.Combine(game, "dinput8.dll"), "fake-dinput-gs");
         File.WriteAllText(Path.Combine(game, "WoWTranslate335.dll"), "fake-gs-dll");
         File.WriteAllText(Path.Combine(game, "dlls.txt"), "WoWTranslate335.dll\n");
@@ -47,7 +45,7 @@ public class DllSwitcherTests
     {
         var game = MakeFakeGame();
         var lines = DllSwitcher.DeployDirect(game,
-            Path.Combine(game, "no-assets"), wowRunning: () => false);
+            Path.Combine(game, "no-assets"));
         Assert.Contains(lines, l => l.StartsWith("❌"));
         // 游戏根目录不应被动过（含老 GS 插件文件）
         Assert.True(File.Exists(Path.Combine(game, "WoWTranslate335.dll")));
@@ -61,7 +59,7 @@ public class DllSwitcherTests
         var assets = MakeDirectAssets();
         var gsContent = File.ReadAllText(Path.Combine(game, "WoWTranslate335.dll"));
 
-        var lines = DllSwitcher.DeployDirect(game, assets, wowRunning: () => false);
+        var lines = DllSwitcher.DeployDirect(game, assets);
         Assert.Contains(lines, l => l.StartsWith("✅"));
         // dinput8 入口被 Direct 覆盖 → WoWTranslate335.dll 无人加载（文件保留但不属于轨道清单）
         Assert.Equal("fake-dinput-direct", File.ReadAllText(Path.Combine(game, "dinput8.dll")));
@@ -79,20 +77,20 @@ public class DllSwitcherTests
     {
         var game = MakeFakeGame();
         var assets = MakeDirectAssets();
-        Assert.Contains(DllSwitcher.DeployDirect(game, assets, wowRunning: () => false), l => l.StartsWith("✅"));
+        Assert.Contains(DllSwitcher.DeployDirect(game, assets), l => l.StartsWith("✅"));
         // 重复部署 = 幂等重部署（不报错，结果一致）
-        Assert.Contains(DllSwitcher.DeployDirect(game, assets, wowRunning: () => false), l => l.StartsWith("✅"));
+        Assert.Contains(DllSwitcher.DeployDirect(game, assets), l => l.StartsWith("✅"));
         Assert.Equal("fake-dinput-direct", File.ReadAllText(Path.Combine(game, "dinput8.dll")));
     }
 
     [Fact]
-    public void DeployDirectRefusesWhileWowRunning()
+    public void DeployDirect无需WowExe()
     {
-        var game = MakeFakeGame();
+        var game = TempDir();   // 空目录：无 Wow.exe / Data
         var assets = MakeDirectAssets();
-        var lines = DllSwitcher.DeployDirect(game, assets, wowRunning: () => true);
-        Assert.Contains(lines, l => l.Contains("Wow.exe 正在运行"));
-        Assert.Equal("fake-dinput-gs", File.ReadAllText(Path.Combine(game, "dinput8.dll")));
+        var lines = DllSwitcher.DeployDirect(game, assets);
+        Assert.Contains(lines, l => l.StartsWith("✅"));
+        Assert.Equal(DllSwitcher.TrackDirect, DllSwitcher.Probe(game, assets).Current);
     }
 
     [Fact]
@@ -100,7 +98,7 @@ public class DllSwitcherTests
     {
         var game = MakeFakeGame();
         var assets = MakeDirectAssets();
-        DllSwitcher.DeployDirect(game, assets, wowRunning: () => false, listenPort: 8123);
+        DllSwitcher.DeployDirect(game, assets, listenPort: 8123);
         var cfg = Path.Combine(game, "WoWTranslateDirect.json");
         Assert.True(File.Exists(cfg));
         Assert.Contains("127.0.0.1:8123", File.ReadAllText(cfg));
@@ -119,7 +117,6 @@ public class EnsureUpToDateTests
     private static string MakeDirectDeployed()
     {
         var game = TempDir();
-        File.WriteAllText(Path.Combine(game, "Wow.exe"), "fake-wow");
         File.WriteAllText(Path.Combine(game, "dinput8.dll"), "deployed-dinput");
         File.WriteAllText(Path.Combine(game, "WoWTranslateDirect.dll"), "deployed-engine");
         File.WriteAllText(Path.Combine(game, "dlls.txt"), "WoWTranslateDirect.dll\n");
@@ -141,7 +138,7 @@ public class EnsureUpToDateTests
         File.WriteAllText(Path.Combine(game, "WoWTranslateDirect.dll"), "old-version");
         var assets = MakeDirectAssets();
 
-        var lines = DllSwitcher.EnsureUpToDate(game, assets, wowRunning: () => false);
+        var lines = DllSwitcher.EnsureUpToDate(game, assets);
 
         Assert.Contains(lines, l => l.Contains("已自动重新部署"));
         Assert.Equal("deployed-engine", File.ReadAllText(Path.Combine(game, "WoWTranslateDirect.dll")));
@@ -153,23 +150,23 @@ public class EnsureUpToDateTests
         var game = MakeDirectDeployed();
         var assets = MakeDirectAssets();
 
-        var lines = DllSwitcher.EnsureUpToDate(game, assets, wowRunning: () => false);
+        var lines = DllSwitcher.EnsureUpToDate(game, assets);
 
         Assert.Empty(lines);
         Assert.Equal("deployed-engine", File.ReadAllText(Path.Combine(game, "WoWTranslateDirect.dll")));
     }
 
     [Fact]
-    public void 游戏运行中_跳过校验()
+    public void 无WowExe目录_版本漂移仍自动自愈()
     {
         var game = MakeDirectDeployed();
         File.WriteAllText(Path.Combine(game, "WoWTranslateDirect.dll"), "old-version");
         var assets = MakeDirectAssets();
 
-        var lines = DllSwitcher.EnsureUpToDate(game, assets, wowRunning: () => true);
+        var lines = DllSwitcher.EnsureUpToDate(game, assets);
 
-        Assert.Contains(lines, l => l.Contains("跳过"));
-        Assert.Equal("old-version", File.ReadAllText(Path.Combine(game, "WoWTranslateDirect.dll")));
+        Assert.Contains(lines, l => l.Contains("已自动重新部署"));
+        Assert.Equal("deployed-engine", File.ReadAllText(Path.Combine(game, "WoWTranslateDirect.dll")));
     }
 }
 
@@ -195,7 +192,6 @@ public class UninstallDirectTests
     private static string MakeDeployedGameWithBackups(string assets)
     {
         var game = TempDir();
-        File.WriteAllText(Path.Combine(game, "Wow.exe"), "fake-wow");
         File.WriteAllText(Path.Combine(game, "dinput8.dll"), "user-mod-dinput-xyz");  // 其他模组的入口 DLL
         File.WriteAllText(Path.Combine(game, "dlls.txt"), "OtherMod.dll\n");          // 其他模组的加载列表
         // 旧版 WTC 引擎先入备份（真机上是 EnsureUpToDate 干的；内容含 WTC 标识串）
@@ -204,7 +200,7 @@ public class UninstallDirectTests
         File.WriteAllText(Path.Combine(bak, "WoWTranslateDirect.dll"),
             "old WoWTranslateDirect engine build 3.0.0");
 
-        var lines = DllSwitcher.DeployDirect(game, assets, wowRunning: () => false);
+        var lines = DllSwitcher.DeployDirect(game, assets);
         Assert.Contains(lines, l => l.StartsWith("✅"));
         return game;
     }
@@ -215,7 +211,7 @@ public class UninstallDirectTests
         var assets = MakeDirectAssets();
         var game = MakeDeployedGameWithBackups(assets);
 
-        var lines = DllSwitcher.UninstallDirect(game, assets, wowRunning: () => false);
+        var lines = DllSwitcher.UninstallDirect(game, assets);
 
         Assert.Contains(lines, l => l.StartsWith("✅"));
         Assert.False(File.Exists(Path.Combine(game, "WoWTranslateDirect.dll")));
@@ -229,7 +225,7 @@ public class UninstallDirectTests
         var assets = MakeDirectAssets();
         var game = MakeDeployedGameWithBackups(assets);
 
-        var lines = DllSwitcher.UninstallDirect(game, assets, wowRunning: () => false);
+        var lines = DllSwitcher.UninstallDirect(game, assets);
 
         // 用户原有文件：备份与 WTC 资产 MD5 不同且无 WTC 标识 → 还原
         Assert.Equal("user-mod-dinput-xyz", File.ReadAllText(Path.Combine(game, "dinput8.dll")));
@@ -241,26 +237,24 @@ public class UninstallDirectTests
     }
 
     [Fact]
-    public void 卸载_游戏运行中拒绝()
+    public void 卸载_无WowExe目录也正常完成()
     {
         var assets = MakeDirectAssets();
         var game = MakeDeployedGameWithBackups(assets);
 
-        var lines = DllSwitcher.UninstallDirect(game, assets, wowRunning: () => true);
+        var lines = DllSwitcher.UninstallDirect(game, assets);
 
-        Assert.Contains(lines, l => l.Contains("Wow.exe 正在运行"));
-        Assert.True(File.Exists(Path.Combine(game, "dinput8.dll")));
-        Assert.Equal(DllSwitcher.TrackDirect, DllSwitcher.Probe(game, assets).Current);
+        Assert.Contains(lines, l => l.StartsWith("✅"));
+        Assert.NotEqual(DllSwitcher.TrackDirect, DllSwitcher.Probe(game, assets).Current);
     }
 
     [Fact]
     public void 卸载_未部署_无需卸载()
     {
         var game = TempDir();
-        File.WriteAllText(Path.Combine(game, "Wow.exe"), "fake-wow");
         var assets = MakeDirectAssets();
 
-        var lines = DllSwitcher.UninstallDirect(game, assets, wowRunning: () => false);
+        var lines = DllSwitcher.UninstallDirect(game, assets);
 
         Assert.Contains(lines, l => l.Contains("无需卸载"));
         Assert.Equal("disabled", DllSwitcher.Probe(game, assets).Current);
@@ -270,10 +264,9 @@ public class UninstallDirectTests
     public void 部署配置写入过滤规则与禁用频道()
     {
         var game = TempDir();
-        File.WriteAllText(Path.Combine(game, "Wow.exe"), "fake-wow");
         var assets = MakeDirectAssets();
 
-        DllSwitcher.DeployDirect(game, assets, wowRunning: () => false,
+        DllSwitcher.DeployDirect(game, assets,
             outFilter: ".\n。", outOff: "WHISPER,CHANNEL");
 
         var json = File.ReadAllText(Path.Combine(game, "WoWTranslateDirect.json"));

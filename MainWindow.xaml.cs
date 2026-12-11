@@ -424,7 +424,7 @@ public partial class MainWindow : Window
                 {
                     var gd = TxtGameDir.Text.Trim();
                     if (_lastDllStatus?.Current == Core.DllSwitcher.TrackDirect &&
-                        Directory.Exists(gd) && File.Exists(Path.Combine(gd, "Wow.exe")))
+                        Directory.Exists(gd))
                     {
                         Core.DllSwitcher.WriteDirectConfig(gd, _cfg.ListenPort,
                             _cfg.DirectDisplayMode, _cfg.DirectDisplayPrefix, _cfg.DirectOutgoingMode,
@@ -563,6 +563,7 @@ public partial class MainWindow : Window
             CmbActiveProvider.SelectedItem =
                 items.FirstOrDefault(i => i.Id == _cfg.ActiveProviderId) ?? items[0];
             UpdateTitleWithService();
+            RefreshLlamaUiVisibility();
         }
         finally { _suppressServiceEvents = false; }
     }
@@ -574,6 +575,24 @@ public partial class MainWindow : Window
         Title = _baseTitle + " ｜ 翻译服务：" + svc;
     }
 
+    /// <summary>
+    /// llama 相关 UI 仅在本地推理服务下显示：远程 API 服务用不到 llama-server，
+    /// 隐藏模型下拉/启停/重启/内存阈值/自动重启，以及整张「推理参数」卡片。
+    /// 顶部状态条的 llama-server 指示灯保留（一眼看出它到底有没有在跑）。
+    /// </summary>
+    private void RefreshLlamaUiVisibility()
+    {
+        if (LlamaModelRow == null) return;   // InitializeComponent 之前
+        var needsLlama = _cfg.ActiveProviderId == Core.Providers.ProviderManager.LocalId ||
+                         _cfg.Providers.All(p => p.Id != _cfg.ActiveProviderId);
+        var vis = needsLlama ? Visibility.Visible : Visibility.Collapsed;
+        LlamaModelRow.Visibility = vis;
+        LlamaStartStopRow.Visibility = vis;
+        LlamaRestartMemRow.Visibility = vis;
+        ChkLlamaAutoRestart.Visibility = vis;
+        InferenceParamsCard.Visibility = vis;
+    }
+
     private void CmbActiveProvider_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
         if (_suppressServiceEvents || !IsLoaded) return;
@@ -582,6 +601,7 @@ public partial class MainWindow : Window
         var manager = new Core.Providers.ProviderManager(_cfg);
         Log($"翻译服务已切换：{manager.ActiveDisplayName}" +
             (manager.NeedsLlama ? "" : "（无需 llama-server，一键启动将跳过它）"));
+        RefreshLlamaUiVisibility();
     }
 
     private void BtnManageProviders_Click(object sender, RoutedEventArgs e)
@@ -676,7 +696,7 @@ public partial class MainWindow : Window
     {
         var dlg = new Microsoft.Win32.OpenFolderDialog
         {
-            Title = "选择游戏客户端根目录（含 Wow.exe）",
+            Title = "选择游戏客户端根目录",
         };
         if (dlg.ShowDialog(this) == true)
             TxtGameDir.Text = dlg.FolderName;
@@ -1138,7 +1158,7 @@ public partial class MainWindow : Window
         {
             var gameDir = TxtGameDir.Text.Trim();
             if (_lastDllStatus?.Current == Core.DllSwitcher.TrackDirect &&
-                Directory.Exists(gameDir) && File.Exists(Path.Combine(gameDir, "Wow.exe")))
+                Directory.Exists(gameDir))
             {
                 Core.DllSwitcher.WriteDirectConfig(gameDir, _cfg.ListenPort,
                     _cfg.DirectDisplayMode, _cfg.DirectDisplayPrefix, _cfg.DirectOutgoingMode,
@@ -1216,7 +1236,7 @@ public partial class MainWindow : Window
 
     // ==================== 游戏目录校验 + 自动部署 ====================
 
-    /// <summary>校验游戏根目录：Wow.exe 与 Data 必需，Interface 缺失仅提示。</summary>
+    /// <summary>校验游戏根目录：只要目录存在即视为有效（不校验 Wow.exe / Data，兼容改名的私服客户端）。</summary>
     private bool ValidateGameDir(bool report)
     {
         var dir = TxtGameDir.Text.Trim();
@@ -1224,11 +1244,7 @@ public partial class MainWindow : Window
         var ok = false;
         if (dir.Length == 0) status = "⚠ 未填写游戏目录——填写后自动部署翻译 DLL";
         else if (!Directory.Exists(dir)) status = "⚠ 目录不存在：" + dir;
-        else if (!File.Exists(Path.Combine(dir, "Wow.exe"))) status = "⚠ 未找到 Wow.exe——请填客户端根目录";
-        else if (!Directory.Exists(Path.Combine(dir, "Data"))) status = "⚠ 未找到 Data 文件夹——该目录不是 3.3.5 客户端根目录";
-        else if (!Directory.Exists(Path.Combine(dir, "Interface")))
-        { status = "✔ 游戏目录有效（Interface 尚未生成，进一次游戏即可）"; ok = true; }
-        else { status = "✔ 游戏目录有效"; ok = true; }
+        else { status = "✔ 目录有效"; ok = true; }
         if (report) TxtGameDirStatus.Text = status;
         return ok;
     }

@@ -20,7 +20,9 @@ namespace WoWTranslateControl.Core;
 /// 注意：老 GS 插件的 WoWTranslate335.dll 不在本轨道文件清单内——Direct 的
 /// dinput8.dll 覆盖同一入口后它无人加载、自然失活；本类不删除用户的其他文件。
 ///
-/// 安全铁律：Wow.exe 运行时拒绝执行（DLL 被占用 + 避免半部署状态）。
+/// 目录策略：只要目标目录存在即可部署，不再校验 Wow.exe / Data，也不按进程名
+/// 探测游戏是否运行（私服客户端 exe 常改名，探测不可靠且给人虚假的安全感）。
+/// DLL 被占用时文件写入会失败，错误在返回行里如实显示。
 /// </summary>
 public sealed class DllSwitcher
 {
@@ -47,10 +49,6 @@ public sealed class DllSwitcher
 
         var hasDinput = File.Exists(Path.Combine(gameDir, "dinput8.dll"));
         var hasDirect = File.Exists(Path.Combine(gameDir, "WoWTranslateDirect.dll"));
-
-        // 目录有效性提示（不改变判定，但让配错目录一眼可见）
-        if (!File.Exists(Path.Combine(gameDir, "Wow.exe")))
-            details.Add($"⚠ 该目录没有 Wow.exe，可能不是客户端根目录：{gameDir}");
 
         var (ready, assetDir) = FindDirectAssets(gameDir, directAssetsDir);
         var assetLabel = assetDir == directAssetsDir ? "控制台 assets\\direct-dll" : "游戏目录 wtc_direct_dll";
@@ -163,21 +161,8 @@ public sealed class DllSwitcher
 
     // ==================== 部署 ====================
 
-    /// <summary>Wow.exe 进程探测（可注入）。</summary>
-    public static Func<bool> WowRunningProbe { get; set; } = IsWowRunning;
-
-    public static bool IsWowRunning()
-    {
-        foreach (var name in new[] { "Wow", "Wow-64", "WowClassic", "wow" })
-        {
-            if (System.Diagnostics.Process.GetProcessesByName(name).Length > 0) return true;
-        }
-        return false;
-    }
-
-    /// <summary>部署 Direct DLL 到游戏目录（重复调用为幂等重部署）。 Wow.exe 运行时拒绝。</summary>
+    /// <summary>部署 Direct DLL 到游戏目录（重复调用为幂等重部署）。目标目录存在即可，不校验客户端文件。</summary>
     public static List<string> DeployDirect(string gameDir, string directAssetsDir,
-        Func<bool>? wowRunning = null,
         int listenPort = 8080,
         string displayMode = "replace",
         string displayPrefix = "[译]",
@@ -190,22 +175,9 @@ public sealed class DllSwitcher
         var lines = new List<string>();
         try
         {
-            if (wowRunning?.Invoke() ?? WowRunningProbe())
-            {
-                lines.Add("❌ 检测到 Wow.exe 正在运行。部署 DLL 需要游戏完全退出（文件被占用 + 避免半部署状态）。");
-                return lines;
-            }
-
             if (!Directory.Exists(gameDir))
             {
                 lines.Add($"❌ 游戏目录不存在：{gameDir}");
-                return lines;
-            }
-
-            if (!File.Exists(Path.Combine(gameDir, "Wow.exe")))
-            {
-                lines.Add($"❌ 目录中未找到 Wow.exe，拒绝部署：{gameDir}");
-                lines.Add("   请在「游戏目录」框填入 3.3.5 客户端根目录（可点右侧「浏览…」手动选择）。");
                 return lines;
             }
 
@@ -271,40 +243,34 @@ public sealed class DllSwitcher
 
     /// <summary>
     /// 自动部署：未部署（disabled/unknown）时静默部署；
-    /// 已部署则只做版本自愈比对。Wow.exe 运行时不动文件。
+    /// 已部署则只做版本自愈比对。
     /// </summary>
     public static List<string> EnsureDeployed(string gameDir, string directAssetsDir,
         string displayMode, string displayPrefix, string outgoingMode,
-        int listenPort = 8080, Func<bool>? wowRunning = null, bool dllLog = false,
+        int listenPort = 8080, bool dllLog = false,
         string outFilter = "", string outOff = "", string customColor = "")
     {
         var status = Probe(gameDir, directAssetsDir);
         if (status.Current == TrackDirect)
-            return EnsureUpToDate(gameDir, directAssetsDir, wowRunning);
+            return EnsureUpToDate(gameDir, directAssetsDir);
 
         var lines = new List<string>();
-        if (wowRunning?.Invoke() ?? WowRunningProbe())
+        if (!Directory.Exists(gameDir))
         {
-            lines.Add("ℹ 检测到 Wow.exe 正在运行，自动部署跳过（关闭游戏后重新打开控制台即可）。");
-            return lines;
-        }
-        if (!Directory.Exists(gameDir) || !File.Exists(Path.Combine(gameDir, "Wow.exe")))
-        {
-            lines.Add("ℹ 游戏目录无效，自动部署跳过。");
+            lines.Add("ℹ 游戏目录不存在，自动部署跳过。");
             return lines;
         }
         lines.Add("ℹ 未检测到 Direct DLL，正在自动部署…");
-        lines.AddRange(DeployDirect(gameDir, directAssetsDir, wowRunning,
+        lines.AddRange(DeployDirect(gameDir, directAssetsDir,
             listenPort, displayMode, displayPrefix, outgoingMode, dllLog, outFilter, outOff, customColor));
         return lines;
     }
 
     /// <summary>
-    /// 启动时版本自愈：已部署且游戏未运行时，比对游戏目录两个 DLL 与本地
-    /// 资产的 MD5，不一致（控制台更新后忘了重新部署/手工拷贝错版本）则自动重部署。
+    /// 启动时版本自愈：已部署时比对游戏目录两个 DLL 与本地资产的 MD5，
+    /// 不一致（控制台更新后忘了重新部署/手工拷贝错版本）则自动重部署。
     /// </summary>
-    public static List<string> EnsureUpToDate(string gameDir, string directAssetsDir,
-        Func<bool>? wowRunning = null)
+    public static List<string> EnsureUpToDate(string gameDir, string directAssetsDir)
     {
         var lines = new List<string>();
         try
@@ -312,12 +278,6 @@ public sealed class DllSwitcher
             var status = Probe(gameDir, directAssetsDir);
             if (status.Current != TrackDirect || !status.DirectAssetsReady)
                 return lines;   // 未部署：不做校验
-
-            if (wowRunning?.Invoke() ?? WowRunningProbe())
-            {
-                lines.Add("ℹ 检测到 Wow.exe 正在运行，DLL 版本校验跳过（下次启动控制台时再比对）。");
-                return lines;
-            }
 
             var drifted = new List<string>();
             foreach (var f in new[] { "dinput8.dll", "WoWTranslateDirect.dll" })
@@ -393,19 +353,13 @@ public sealed class DllSwitcher
     /// 归属不是 WTC 的备份文件还原回游戏根目录（部署前用户原有的文件，如其他模组
     /// 的 dinput8.dll）。归属判定：MD5 等于当前 WTC 资产、或文件内含 WTC 标识
     /// 字符串（覆盖 EnsureUpToDate 备份过的旧版 WTC DLL）→ 是 WTC 的，不还原；
-    /// dlls.txt 按 WTC 固定写入内容特判。备份目录保留。Wow.exe 运行时拒绝。
+    /// dlls.txt 按 WTC 固定写入内容特判。备份目录保留。
     /// </summary>
-    public static List<string> UninstallDirect(string gameDir, string directAssetsDir,
-        Func<bool>? wowRunning = null)
+    public static List<string> UninstallDirect(string gameDir, string directAssetsDir)
     {
         var lines = new List<string>();
         try
         {
-            if (wowRunning?.Invoke() ?? WowRunningProbe())
-            {
-                lines.Add("❌ 检测到 Wow.exe 正在运行。卸载需要游戏完全退出（文件被占用）。");
-                return lines;
-            }
             if (!Directory.Exists(gameDir))
             {
                 lines.Add($"❌ 游戏目录不存在：{gameDir}");

@@ -284,6 +284,13 @@ public sealed class AppConfig
     /// </summary>
     private void EnsureDefaultProviders()
     {
+        // 名称迁移：旧版本保存的「Index-Translate 免费 API（B站官方）」改为「B站免费翻译」。
+        // 按 endpoint 识别而非仅按旧名，避免用户改过名字的条目漏迁；保留 Id 不影响 ActiveProviderId。
+        foreach (var p in Providers.Where(p =>
+                     string.Equals(p.Name, ProviderEntry.FreeApiLegacyName, StringComparison.Ordinal) ||
+                     string.Equals(p.Endpoint, ProviderEntry.FreeApiEndpoint, StringComparison.OrdinalIgnoreCase)))
+            p.Name = ProviderEntry.FreeApiName;
+
         // 修复：名字是免费 API 预设但类型/字段被改坏的条目 → 还原预设（保留 Id）
         foreach (var p in Providers.Where(p => p.Name == ProviderEntry.FreeApiName &&
                                                (p.Type != "openai" ||

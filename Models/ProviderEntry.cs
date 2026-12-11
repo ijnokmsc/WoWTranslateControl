@@ -36,7 +36,9 @@ public sealed class ProviderEntry
     public string Summary => Type == "google" ? $"{GoogleSl} → {GoogleTl}" : Model;
 
     // ---- 官方免费 API 预设（bilibili Index-Translate，向导「免费 API」与管理对话框共用） ----
-    public const string FreeApiName = "Index-Translate 免费 API（B站官方）";
+    public const string FreeApiName = "B站免费翻译";
+    /// <summary>旧版本名称，加载配置时自动迁移到 FreeApiName（保留兼容）。</summary>
+    public const string FreeApiLegacyName = "Index-Translate 免费 API（B站官方）";
     public const string FreeApiEndpoint = "https://index-translate.bilibili.com/v1/chat/completions";
     public const string FreeApiKey = "index";
     public const string FreeApiModel = "Index-Translate-35B-A3B";
