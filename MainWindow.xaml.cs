@@ -185,6 +185,7 @@ public partial class MainWindow : Window
 
     private bool _forceExit;
     private int _memSampleTick;
+    private string? _lastWarnedBlacklistDir;   // 黑名单提示去重：同一目录只弹一次
 
     private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
@@ -703,7 +704,12 @@ public partial class MainWindow : Window
             Title = "选择游戏客户端根目录",
         };
         if (dlg.ShowDialog(this) == true)
+        {
             TxtGameDir.Text = dlg.FolderName;
+            // 代码赋值 Text 不会触发 LostFocus，这里手动走一遍完整流程：
+            // 校验（含黑名单弹窗）→ 状态栏刷新 → 自动部署
+            ApplyGameDirChange();
+        }
     }
 
     private void BtnWizard_Click(object sender, RoutedEventArgs e)
@@ -1147,8 +1153,8 @@ public partial class MainWindow : Window
             _cfg.Save();
             Log("已解除卸载标记，恢复自动部署。");
         }
-        AutoDeployTrackB();
-        RefreshDllStatus();
+        // 走统一入口：黑名单会弹窗拒绝部署；否则执行部署
+        ApplyGameDirChange();
     }
 
     // ==================== Track B 显示模式（v16 全自治驱动） ====================
@@ -1240,28 +1246,64 @@ public partial class MainWindow : Window
 
     // ==================== 游戏目录校验 + 自动部署 ====================
 
-    /// <summary>校验游戏根目录：只要目录存在即视为有效（不校验 Wow.exe / Data，兼容改名的私服客户端）。</summary>
+    /// <summary>校验游戏根目录：目录存在即有效（不校验 Wow.exe/Data），但黑名单客户端直接判为无效。</summary>
     private bool ValidateGameDir(bool report)
     {
         var dir = TxtGameDir.Text.Trim();
         string status;
         var ok = false;
+        Core.DllSwitcher.BlacklistHit? hit = null;
+
         if (dir.Length == 0) status = "⚠ 未填写游戏目录——填写后自动部署翻译 DLL";
         else if (!Directory.Exists(dir)) status = "⚠ 目录不存在：" + dir;
+        else if ((hit = Core.DllSwitcher.DetectBlacklist(dir)) != null)
+        {
+            status = hit.BanRisk
+                ? $"❌ {hit.Server}：{hit.Reason}——本工具在该服务器会导致账号被封，已拒绝部署！"
+                : $"❌ {hit.Server}：{hit.Reason}，已拒绝部署。";
+        }
         else { status = "✔ 目录有效"; ok = true; }
-        if (report) TxtGameDirStatus.Text = status;
+
+        if (report)
+        {
+            TxtGameDirStatus.Text = status;
+            TxtGameDirStatus.Foreground = hit != null
+                ? (System.Windows.Media.Brush)FindResource("ErrBrush")
+                : (System.Windows.Media.Brush)FindResource("TextDimBrush");
+        }
         return ok;
     }
 
-    private void TxtGameDir_LostFocus(object sender, RoutedEventArgs e)
+    /// <summary>
+    /// 游戏目录变更的统一入口：保存配置 → 校验（含黑名单弹窗）→ 刷新状态 → 自动部署。
+    /// 浏览按钮（代码赋值 Text 不触发 LostFocus）和输入框失焦都走这里。
+    /// </summary>
+    private void ApplyGameDirChange(bool allowAutoDeploy = true)
     {
         if (!IsLoaded) return;
         _cfg.GameDir = TxtGameDir.Text.Trim();
         _cfg.Save();
         var ok = ValidateGameDir(true);
+
+        var dir = TxtGameDir.Text.Trim();
+        var hit = Core.DllSwitcher.DetectBlacklist(dir);
+        if (hit != null && !string.Equals(_lastWarnedBlacklistDir, dir, StringComparison.OrdinalIgnoreCase))
+        {
+            _lastWarnedBlacklistDir = dir;
+            var msg = hit.BanRisk
+                ? $"你选择的游戏目录属于 {hit.Server}。\n\n{hit.Reason}！\n本工具在该服务器会导致账号被封，已拒绝部署，请立即停止使用。"
+                : $"你选择的游戏目录属于 {hit.Server}。\n\n{hit.Reason}，已拒绝部署。";
+            MessageBox.Show(this, msg, "不支持的客户端", MessageBoxButton.OK,
+                hit.BanRisk ? MessageBoxImage.Error : MessageBoxImage.Warning);
+            Log("❌ " + msg.Replace("\n", " "));
+        }
+        else { _lastWarnedBlacklistDir = null; }   // 切回正常目录后，下次再选黑名单仍会提示
+
         RefreshDllStatus();
-        if (ok) AutoDeployTrackB();
+        if (ok && allowAutoDeploy) AutoDeployTrackB();
     }
+
+    private void TxtGameDir_LostFocus(object sender, RoutedEventArgs e) => ApplyGameDirChange();
 
     /// <summary>游戏目录有效时自动部署主推轨道 B（用户无需选择轨道）。</summary>
     private void AutoDeployTrackB()
