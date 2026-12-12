@@ -1,0 +1,15 @@
+{
+  "provider": "openai",
+  "apiKey": "wtc-local",
+  "model": "WoWTranslateControl",
+  "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+  "displayMode": "replace",
+  "displayPrefix": "[译]",
+  "outgoingMode": "replace",
+  "outFilter": "",
+  "outOff": "",
+  "log": false,
+  "customR": -1,
+  "customG": -1,
+  "customB": -1
+}

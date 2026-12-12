@@ -8,7 +8,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>WoWTranslateControl</AssemblyName>
     <RootNamespace>WoWTranslateControl</RootNamespace>
-    <Version>3.2.2</Version>
+    <Version>3.3.0</Version>
     <Authors>ijnokmsc</Authors>
     <Product>WoWTranslateControl by ijnokmsc</Product>
     <Description>WoWTranslate 本地翻译服务控制台：消息过滤管线 + 术语表 + llama-server 启停 + 多 Provider</Description>
@@ -30,10 +30,15 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>更新日志.txt</Link>
     </None>
-    <!-- Track B Direct DLL 资产随构建/发布自动输出到输出目录 assets\direct-dll（DllSwitcher 按 BaseDirectory 探测） -->
+    <!-- Track B Direct DLL 资产随构建/发布自动输出到输出目录 assets\direct-dll（DllSwitcher 按 BaseDirectory 探测）；
+         x64 客户端资产输出到 assets\direct-dll-x64（3.3.0 起 DllSwitcher 按客户端架构自动选择） -->
     <None Include="assets\direct-dll\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>assets\direct-dll\%(Filename)%(Extension)</Link>
+    </None>
+    <None Include="assets\direct-dll-x64\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>assets\direct-dll-x64\%(Filename)%(Extension)</Link>
     </None>
   </ItemGroup>
 </Project>

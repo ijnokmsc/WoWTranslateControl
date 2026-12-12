@@ -34,3 +34,10 @@ build/
 .workbuddy/
 .zcode/
 .zcodeignore
+
+# x64 补丁构建中间产物
+patches/x64/*.obj
+patches/x64/build/
+
+# 发布 zip 产物
+*.zip

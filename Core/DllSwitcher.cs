@@ -43,15 +43,71 @@ public sealed class DllSwitcher
 
     // ==================== 探测 ====================
 
+    /// <summary>客户端架构：解析顶层 Wow*.exe 的 PE Machine 头。任一 x64 → x64；可解析且全 x86 → x86；无法判定 → unknown（按 x86 资产处理）。</summary>
+    public static string DetectClientArch(string gameDir)
+    {
+        try
+        {
+            var exes = new List<string>();
+            try { exes.AddRange(Directory.GetFiles(gameDir, "Wow*.exe")); } catch { /* 无 Wow*.exe 时回退全部 exe */ }
+            if (exes.Count == 0)
+            {
+                try { exes.AddRange(Directory.GetFiles(gameDir, "*.exe")); } catch { }
+            }
+
+            bool anyX64 = false, anyParsed = false;
+            foreach (var exe in exes)
+            {
+                var machine = PeekPeMachine(exe);
+                if (machine == null) continue;
+                anyParsed = true;
+                if (machine == 0x8664) { anyX64 = true; break; }
+            }
+            if (anyX64) return "x64";
+            if (anyParsed) return "x86";
+        }
+        catch { /* 检测失败按 x86 处理 */ }
+        return "unknown";
+    }
+
+    /// <summary>读 exe PE 头 Machine 字段（0x8664=x64, 0x014C=x86）；不可解析返回 null。</summary>
+    private static ushort? PeekPeMachine(string path)
+    {
+        try
+        {
+            using var fs = File.OpenRead(path);
+            using var br = new BinaryReader(fs);
+            if (fs.Length < 0x40 || br.ReadUInt16() != 0x5A4D) return null;   // MZ
+            fs.Position = 0x3C;
+            var peOff = br.ReadInt32();
+            if (peOff <= 0 || peOff > fs.Length - 6) return null;
+            fs.Position = peOff;
+            if (br.ReadUInt32() != 0x00004550) return null;                   // PE\0\0
+            return br.ReadUInt16();                                           // Machine
+        }
+        catch { return null; }
+    }
+
     public static SwitchStatus Probe(string gameDir, string directAssetsDir)
     {
         var details = new List<string>();
 
+        var arch = DetectClientArch(gameDir);
+        var archText = arch == "x64" ? "64 位（x64）"
+                     : arch == "x86" ? "32 位（x86）"
+                     : "未知（按 x86 处理）";
+        details.Add($"客户端架构：{archText}");
+
         var hasDinput = File.Exists(Path.Combine(gameDir, "dinput8.dll"));
         var hasDirect = File.Exists(Path.Combine(gameDir, "WoWTranslateDirect.dll"));
 
-        var (ready, assetDir) = FindDirectAssets(gameDir, directAssetsDir);
-        var assetLabel = assetDir == directAssetsDir ? "控制台 assets\\direct-dll" : "游戏目录 wtc_direct_dll";
+        var (ready, assetDir) = FindDirectAssets(gameDir, directAssetsDir, arch);
+        var isX64Asset = arch == "x64";
+        string assetLabel;
+        if (assetDir.StartsWith(directAssetsDir, StringComparison.OrdinalIgnoreCase))
+            assetLabel = "控制台 assets\\direct-dll" + (isX64Asset ? "-x64" : "");
+        else
+            assetLabel = "游戏目录 wtc_direct_dll" + (isX64Asset ? "_x64" : "");
         if (ready)
             details.Add($"Direct 资产就绪：{assetLabel}");
         else
@@ -70,16 +126,23 @@ public sealed class DllSwitcher
         return new SwitchStatus(cur, text, ready, assetDir, details);
     }
 
-    private static (bool Ready, string Dir) FindDirectAssets(string gameDir, string consoleAssetsDir)
+    private static (bool Ready, string Dir) FindDirectAssets(string gameDir, string consoleAssetsDir, string arch)
     {
-        // 优先控制台自带 assets/direct-dll，其次游戏目录内 wtc_direct_dll
-        foreach (var dir in new[] { consoleAssetsDir, Path.Combine(gameDir, "wtc_direct_dll") })
+        // x64 客户端用 assets/direct-dll-x64（或游戏目录 wtc_direct_dll_x64），
+        // 其余（x86/未知）沿用 assets/direct-dll / wtc_direct_dll
+        var consoleDir = arch == "x64"
+            ? consoleAssetsDir + "-x64"
+            : consoleAssetsDir;
+        var gameDirAsset = arch == "x64"
+            ? Path.Combine(gameDir, "wtc_direct_dll_x64")
+            : Path.Combine(gameDir, "wtc_direct_dll");
+        foreach (var dir in new[] { consoleDir, gameDirAsset })
         {
             if (File.Exists(Path.Combine(dir, "dinput8.dll")) &&
                 File.Exists(Path.Combine(dir, "WoWTranslateDirect.dll")))
                 return (true, dir);
         }
-        return (false, consoleAssetsDir);
+        return (false, consoleDir);
     }
 
     private static string BackupDir(string gameDir) =>
@@ -233,6 +296,7 @@ public sealed class DllSwitcher
                 lines.Add($"❌ Direct 资产未就绪：{status.DirectAssetsDir} 中缺少 dinput8.dll / WoWTranslateDirect.dll。");
                 return lines;
             }
+            var arch = DetectClientArch(gameDir);
 
             // ---- 1. 首次基线备份（不覆盖，避免坏状态覆盖好备份）----
             var bakDir = BackupDir(gameDir);
@@ -263,7 +327,7 @@ public sealed class DllSwitcher
                 "WoWTranslateDirect.dll" + Environment.NewLine);
             var cfgPath = WriteDirectConfig(gameDir, listenPort, displayMode, displayPrefix,
                 outgoingMode, dllLog, outFilter, outOff);
-            lines.Add($"✔ 已部署 Direct DLL（资产来自 {srcDir}）");
+            lines.Add($"✔ 已部署 Direct DLL（{arch} 客户端，资产来自 {srcDir}）");
             lines.Add($"✔ 已写入 {Path.GetFileName(cfgPath)}（endpoint 127.0.0.1:{listenPort}，displayMode={displayMode}，outgoing={outgoingMode}）");
 
             // ---- 4. 写后自检 ----
