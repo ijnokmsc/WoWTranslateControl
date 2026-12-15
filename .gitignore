@@ -41,3 +41,6 @@ patches/x64/build/
 
 # 发布 zip 产物
 *.zip
+
+# IDA MCP 工具缓存
+.ida-mcp_funcs.json

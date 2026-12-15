@@ -1,12 +1,14 @@
 // direct_main.cpp — WoWTranslateDirect.dll 入口（x64 完整版：驱动注入全护栏）
 //
-// 目标客户端：Wow_HourOfTwilight.exe（x64, imagebase 0x140000000, HourOfTwilight）
-// 符号来源：IDA MCP 静态分析（2026-12-12），见 .workbuddy/memory/2026-12-12.md
+// 目标客户端：Wow_HourOfTwilight.exe（x64）
+// v54 起不再硬编码任何 exe 内地址：函数符号用带通配特征码在 .text 内运行时扫描定位，
+// 全局数据（全局 L 槽 / 反篡改校验器及其 lo-hi 区间）用锚点解析定位，详见 symbol_resolver.h。
+// 外部热修：DLL 旁 WoWTranslateDirect.symbols.json 可按名称覆盖符号 RVA。
 //
 // 机制：
-//   1. init 线程 sleep 3s → 画像校验（模块基址 + lua_gettop 序言签名）→ 14B inline hook；
-//   2. detour（MASM）捕获 L → 全局 L 门禁（qword_1414A5910 == s_context）→ luaL_register 注册 8 函数；
-//   3. 驱动 Lua 注入：FrameScript_Execute（sub_1400EEBD0）在主线程浅栈窗口执行 WTC chunk；
+//   1. init 线程 sleep 3s → WtcResolveSymbols（特征码扫描）→ 14B inline hook lua_gettop；
+//   2. detour（MASM）捕获 L → 全局 L 门禁（锚点解析得到的全局槽 == 当前 L）→ luaL_register 注册 8 函数；
+//   3. 驱动 Lua 注入：FrameScript_Execute 在主线程浅栈窗口执行 WTC chunk；
 //   4. 全套 x86 v45 护栏：全局 L 门禁 / 活性确认 / 同址复用检测 / 重入保护 / 500ms 节流 /
 //      门禁探针 / 状态切换重配置 / WTC_DRIVER_OK 回报 / 心跳。
 //
@@ -21,86 +23,7 @@
 #include "driver_lua.h"
 #include "json.hpp"
 using json = nlohmann::json;
-
-// ==================== x64 客户端画像 ====================
-
-struct LuaAddr { uintptr_t va; const char* name; const BYTE* sig; int sigLen; };
-
-// lua_gettop 序言 14B（IDA 0x1400F6590 实测，find_bytes 唯一命中）
-static const BYTE kSigGetTop[14] = {
-    0x48,0x8B,0x51,0x18, 0x48,0xB8,
-    0xAB,0xAA,0xAA,0xAA,0xAA,0xAA,0xAA,0x2A
-};
-// lua_pushlstring 序言 16B（v52 反编译验证：(L,s,len) luaS_newlstr+压栈）
-static const BYTE kSigPushLStr[16] = {
-    0x40,0x53,0x55,0x56,0x57, 0x48,0x83,0xEC,0x28,
-    0x4C,0x8B,0x49,0x28, 0x49,0x8B,0xF0
-};
-// lua_getfield 序言 16B（v52 反编译验证：index2adr+strlen(r8)+luaS_newlstr+gettable）
-static const BYTE kSigGetField[16] = {
-    0x48,0x89,0x5C,0x24,0x08, 0x48,0x89,0x74,0x24,0x10, 0x57,
-    0x48,0x83,0xEC,0x40, 0x49
-};
-// luaL_register 0x1400F8DE0 全函数仅 8B：xor r9d,r9d; jmp luaL_openlib（3参薄包装）。
-// v53 实测运行时字节确认（v52 的 kSigLRegister 取自错误换算地址，已废弃）。
-static const BYTE kSigLRegister[16] = {
-    0x45,0x33,0xC9, 0xE9,0x18,0xFC,0xFF,0xFF,
-    0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,0xCC
-};
-
-// IDA 已定位的 API。
-// v52 重要勘误（0xC0000005 read 0x118 根因）：
-//   0x1400F6430 原误标 lua_pushstring —— 实际是 lua_getfield(L, idx, k)，
-//   字符串在第 3 参(r8)、strlen 对 r8 调用；按 2 参调用时 r8 是垃圾 → strlen(垃圾) 崩溃。
-//   真 lua_pushlstring = 0x1400F6D10（用 len 参，无 strlen）。
-//   0x1400F7060 是 lua_rawgeti(L, idx, int n)（键在 r8 是整数，不是栈顶值）。
-//   0x1400F5CC0 实际是 lua_concat(L, n)（未使用，仅备注）。
-//   0x1400F79A0 lua_type / 0x1400F7640 settop / 0x1400F7820 tolstring /
-//   0x1400F78C0 tonumber / 0x1400F8DE0 luaL_register 均已反编译验证正确。
-static const LuaAddr kAddrs[] = {
-    { 0x1400F6590, "lua_gettop",        kSigGetTop, 14 },
-    { 0x1400F7640, "lua_settop",        nullptr, 0 },
-    { 0x1400F79A0, "lua_type",          nullptr, 0 },
-    { 0x1400F7820, "lua_tolstring",     nullptr, 0 },
-    { 0x1400F78C0, "lua_tonumber",      nullptr, 0 },
-    { 0x1400F6D10, "lua_pushlstring",   kSigPushLStr, 16 },
-    { 0x1400F6430, "lua_getfield",      kSigGetField, 16 },
-    { 0x1400F5E60, "lua_pushinteger",   nullptr, 0 },   // 未使用/未验证
-    { 0x1400F5CC0, "lua_pushboolean",   nullptr, 0 },   // 实为 lua_concat，勿用！
-    { 0x1400F6B50, "lua_pushcclosure",  nullptr, 0 },   // 未使用/未验证
-    { 0x1400F8DE0, "luaL_register",     kSigLRegister, 16 },
-    { 0x1400F83A0, "luaL_error",        nullptr, 0 },
-    { 0x1400F8680, "luaL_loadbuffer",   nullptr, 0 },
-    { 0x1400F6A80, "lua_pcall",         nullptr, 0 },
-    { 0x1400F7060, "lua_rawgeti",       nullptr, 0 },   // 键是 r8 整数，非栈顶
-    { 0x1400EEBD0, "FrameScript_Execute", nullptr, 0 },
-};
-static const int kAddrCount = sizeof(kAddrs) / sizeof(kAddrs[0]);
-
-struct ClientProfile
-{
-    const char* name;
-    uintptr_t   base;
-    uintptr_t   globalLPtr;  // 全局 lua_State* 存放地址 = qword_1414A5910 (s_context)
-    uintptr_t   errHandler;  // registry 错误处理器引用（dword_1414227C8）
-    const char* exeMd5Head;
-};
-static const ClientProfile kProfile = {
-    "hot-x64", 0x140000000, 0x1414A5910, 0x1414227C8, nullptr
-};
-
-// ASLR 重定位偏移：运行时实际基址 - 画像 imagebase(0x140000000)。
-// 所有 kAddrs[].va / kProfile 里的绝对 VA 都必须加这个 delta 才是运行时地址。
-static uintptr_t g_rebaseDelta = 0;
-
-static uintptr_t Rebase(uintptr_t va) { return va + g_rebaseDelta; }
-
-static uintptr_t VaOf(const char* name)
-{
-    for (int i = 0; i < kAddrCount; ++i)
-        if (strcmp(kAddrs[i].name, name) == 0) return Rebase(kAddrs[i].va);
-    return 0;
-}
+#include "symbol_resolver.h"
 
 // ==================== Lua API typedef（x64 ABI）====================
 
@@ -115,9 +38,6 @@ typedef const char*  (*fn_lua_tolstring)(lua_State*, int, size_t*);
 typedef double       (*fn_lua_tonumber)(lua_State*, int);
 typedef void         (*fn_lua_pushlstring)(lua_State*, const char*, size_t);
 typedef void         (*fn_lua_getfield)(lua_State*, int, const char*);
-typedef void         (*fn_lua_pushinteger)(lua_State*, long long);
-typedef void         (*fn_lua_pushboolean)(lua_State*, int);
-typedef void         (*fn_lua_pushcclosure)(lua_State*, lua_CFunction, int);
 typedef void         (*fn_luaL_register)(lua_State*, const char*, const luaL_Reg*);
 typedef void         (*fn_FrameScript_Execute)(const char*, const char*, const char*);
 
@@ -128,9 +48,6 @@ static fn_lua_tolstring     p_tolstring;
 static fn_lua_tonumber      p_tonumber;
 static fn_lua_pushlstring   p_pushlstring;
 static fn_lua_getfield      p_getfield;
-static fn_lua_pushinteger   p_pushinteger;
-static fn_lua_pushboolean   p_pushboolean;
-static fn_lua_pushcclosure  p_pushcclosure;
 static fn_luaL_register     p_luaL_register;
 static fn_FrameScript_Execute p_Execute;
 
@@ -178,7 +95,7 @@ static int PushResult(lua_State* L, const std::string& s)
 static volatile LONG g_driverReported = 0;
 
 WT_NOINLINE static int L_Version_impl(lua_State* L)
-{ return PushResult(L, "WoWTranslateDirect 4.0.0-x64 by ijnokmsc"); }
+{ return PushResult(L, "WoWTranslateDirect 4.1.0-x64 by ijnokmsc"); }
 WT_NOINLINE static int L_Version(lua_State* L)
 { __try { return L_Version_impl(L); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; } }
 
@@ -582,7 +499,40 @@ extern "C" void OnGetTop(lua_State* L)
     if (!L) return;
     InterlockedIncrement(&g_gettopCalls);
 
-    lua_State* cur = *(lua_State**)(Rebase(kProfile.globalLPtr));
+    lua_State* cur = 0;
+    if (g_globalLPtr)
+    {
+        cur = *(lua_State**)g_globalLPtr;
+    }
+    else if (g_globalLCandCount > 0)
+    {
+        // 首次确认：哪个候选全局槽的当前值 == 本次 hook 到的 L，哪个就是全局 L 槽
+        for (int i = 0; i < g_globalLCandCount; ++i)
+        {
+            if (*(uintptr_t*)g_globalLCands[i] == (uintptr_t)L)
+            {
+                g_globalLPtr = g_globalLCands[i];
+                char cb[180];
+                _snprintf(cb, sizeof(cb), "global L slot confirmed: 0x%016llX (cand #%d/%d)",
+                          (unsigned long long)g_globalLPtr, i, g_globalLCandCount);
+                WT_LOG_INFO(cb);
+                cur = L;
+                break;
+            }
+        }
+        if (!cur) return;
+    }
+    else
+    {
+        // 候选为空（锚点扫描失败）：降级为按 globals 表存在性接受当前状态
+        if (((*(int*)((BYTE*)L + 0x80 + 8)) & 0x1F) != 5) return;
+        if (!g_globalLFallbackLogged)
+        {
+            g_globalLFallbackLogged = true;
+            WT_LOG_WARN("global L slot unresolved; fallback: accept state with globals table");
+        }
+        cur = L;
+    }
     if (!cur) return;
 
     if (g_registerDone && L == g_globalL)
@@ -746,14 +696,14 @@ WT_NOINLINE static bool InitValidatorRangeSafe(fn_ValidateRangeInit init)
 
 static bool UnlockFnPtrValidator()
 {
-    typedef __int64 (*fn_ValidateRangeInit)(void);
-    fn_ValidateRangeInit init = (fn_ValidateRangeInit)Rebase(0x140195A30);
-    volatile DWORD64* pLo = (volatile DWORD64*)Rebase(0x1414CF430);
-    volatile DWORD64* pHi = (volatile DWORD64*)Rebase(0x1414CF438);
-    if (!init || !pLo || !pHi) return false;
-    if (!InitValidatorRangeSafe(init)) return false;
+    if (!g_fnptrLo || !g_fnptrHi)
+    { WT_LOG_ERROR("fnptr validator: range globals unresolved"); return false; }
+    volatile DWORD64* pLo = (volatile DWORD64*)g_fnptrLo;
+    volatile DWORD64* pHi = (volatile DWORD64*)g_fnptrHi;
+    if (g_fnptrInit && !InitValidatorRangeSafe((fn_ValidateRangeInit)g_fnptrInit))
+        WT_LOG_WARN("fnptr validator: lazy init call faulted");
     DWORD64 lo = *pLo, hi = *pHi;
-    if (!lo || !hi) return false;
+    if (!lo || !hi) { WT_LOG_ERROR("fnptr validator: range still uninitialized"); return false; }
 
     HMODULE hSelf = NULL;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -769,7 +719,7 @@ static bool UnlockFnPtrValidator()
     DWORD64 newHi = (hi > dllHi) ? hi : dllHi;
     *pLo = newLo;
     *pHi = newHi;
-    char b[200];
+    char b[220];
     _snprintf(b, sizeof(b),
               "fnptr validator widened: [%016llX,%016llX) -> [%016llX,%016llX)",
               lo, hi, newLo, newHi);
@@ -777,53 +727,17 @@ static bool UnlockFnPtrValidator()
     return true;
 }
 
-static bool VerifyAddresses()
-{
-    HMODULE mod = GetModuleHandleW(NULL);
-    uintptr_t actualBase = (uintptr_t)mod;
-    g_rebaseDelta = actualBase - kProfile.base;
-
-    char b[200];
-    _snprintf(b, sizeof(b), "module base=0x%016llX imagebase=0x%016llX delta=0x%016llX",
-              (unsigned long long)actualBase, (unsigned long long)kProfile.base,
-              (unsigned long long)g_rebaseDelta);
-    WT_LOG_INFO(b);
-
-    // ASLR 下基址必然不等于画像 imagebase —— 不能用基址相等做判据。
-    // 真正可靠的判据是重定位后各关键 API 序言签名匹配。
-    for (int i = 0; i < kAddrCount; ++i)
-    {
-        if (!kAddrs[i].sig) continue;
-        const BYTE* q = (const BYTE*)Rebase(kAddrs[i].va);
-        if (memcmp(q, kAddrs[i].sig, kAddrs[i].sigLen) != 0)
-        {
-            char eb[260];
-            _snprintf(eb, sizeof(eb), "%s sig mismatch, got %s",
-                      kAddrs[i].name, HexStr(q, kAddrs[i].sigLen).c_str());
-            WT_LOG_ERROR(eb);
-            return false;
-        }
-        char ob[80];
-        _snprintf(ob, sizeof(ob), "%s signature verified after rebase", kAddrs[i].name);
-        WT_LOG_INFO(ob);
-    }
-    return true;
-}
-
 static void ResolvePointers()
 {
-    p_gettop          = (fn_lua_gettop)VaOf("lua_gettop");
-    p_settop          = (fn_lua_settop)VaOf("lua_settop");
-    p_type            = (fn_lua_type)VaOf("lua_type");
-    p_tolstring       = (fn_lua_tolstring)VaOf("lua_tolstring");
-    p_tonumber        = (fn_lua_tonumber)VaOf("lua_tonumber");
-    p_pushlstring     = (fn_lua_pushlstring)VaOf("lua_pushlstring");
-    p_getfield        = (fn_lua_getfield)VaOf("lua_getfield");
-    p_pushinteger     = (fn_lua_pushinteger)VaOf("lua_pushinteger");
-    p_pushboolean     = (fn_lua_pushboolean)VaOf("lua_pushboolean");
-    p_pushcclosure    = (fn_lua_pushcclosure)VaOf("lua_pushcclosure");
-    p_luaL_register   = (fn_luaL_register)VaOf("luaL_register");
-    p_Execute         = (fn_FrameScript_Execute)VaOf("FrameScript_Execute");
+    p_gettop          = (fn_lua_gettop)WtcSymAddr(WTCSYM_lua_gettop);
+    p_settop          = (fn_lua_settop)WtcSymAddr(WTCSYM_lua_settop);
+    p_type            = (fn_lua_type)WtcSymAddr(WTCSYM_lua_type);
+    p_tolstring       = (fn_lua_tolstring)WtcSymAddr(WTCSYM_lua_tolstring);
+    p_tonumber        = (fn_lua_tonumber)WtcSymAddr(WTCSYM_lua_tonumber);
+    p_pushlstring     = (fn_lua_pushlstring)WtcSymAddr(WTCSYM_lua_pushlstring);
+    p_getfield        = (fn_lua_getfield)WtcSymAddr(WTCSYM_lua_getfield);
+    p_luaL_register   = (fn_luaL_register)WtcSymAddr(WTCSYM_luaL_register);
+    p_Execute         = (fn_FrameScript_Execute)WtcSymAddr(WTCSYM_FrameScript_Execute);
 }
 
 static void AutoConfigure()
@@ -860,18 +774,20 @@ static DWORD WINAPI InitThread(LPVOID)
 {
     wt::wtSetSelfModule(g_hSelfModule);
     wt::LogInit();
-    WT_LOG_INFO("WoWTranslateDirect 4.0.0-x64 v52 init (full driver injection) by ijnokmsc");
+    WT_LOG_INFO("WoWTranslateDirect 4.1.0-x64 init (runtime signature resolver v54) by ijnokmsc");
     WT_LOG_INFO(Fingerprint());
     AutoConfigure();
     Sleep(3000);
 
-    if (!VerifyAddresses()) { WT_LOG_ERROR("init aborted: address verification failed"); return 1; }
+    if (!WtcResolveSymbols()) { WT_LOG_ERROR("init aborted: symbol resolution failed"); return 1; }
     ResolvePointers();
     RebuildDriverChunk();
 
+    if (!WtcResolveFnptrValidator()) { WT_LOG_ERROR("init aborted: fnptr validator anchor unresolved"); return 1; }
     if (!UnlockFnPtrValidator())
         WT_LOG_ERROR("fnptr validator unlock failed (C funcs may fatal on call)");
-    g_hookTarget = (BYTE*)VaOf("lua_gettop");
+    WtcCollectGlobalLCandidates();
+    g_hookTarget = (BYTE*)WtcSymAddr(WTCSYM_lua_gettop);
     memcpy(g_origBytes, g_hookTarget, 14);
     WT_LOG_INFO("gettop original bytes: " + HexStr(g_origBytes, 14));
     if (!InstallHook()) { WT_LOG_ERROR("init aborted: hook install failed"); return 1; }
